@@ -27,6 +27,8 @@ use Sys::Hostname qw(hostname);
 use IPC::Open3;
 use File::Basename;
 use Fcntl qw(:DEFAULT :flock);
+use Cwd qw(abs_path);
+use POSIX qw(_exit);
 
 use lib '/usr/local/cpanel';
 require Cpanel::Form;
@@ -139,11 +141,24 @@ $| = 1; ## no critic
 my $mailscanner = 0;
 if (-e "/usr/mscpanel/version.txt") {$mailscanner = 1}
 
-if ($FORM{domain} ne "" and $FORM{domain} =~ /[^\w\-\.]/) {
-	print "Invalid domain name [$FORM{domain}]";
+# Normalise inputs that are echoed into HTML or used in paths
+$FORM{top} = $FORM{top} ? 1 : 0;
+foreach my $key ("space","percent","total") {
+	if ($FORM{$key} ne "" and $FORM{$key} !~ /^\d+$/) {$FORM{$key} = ""}
 }
-elsif ($FORM{account} ne "" and $FORM{account} =~ /[^a-zA-Z0-9\-\_\.\@\+]/) {
-	print "Invalid account name [$FORM{account}]";
+if ($FORM{topdir} ne "" and ($FORM{topdir} =~ /[^\w\-\.\/]/ or $FORM{topdir} =~ /(^|\/)\.\.(\/|$)/)) {$FORM{topdir} = ""}
+
+if ($FORM{domain} ne "" and ($FORM{domain} =~ /[^\w\-\.]/ or $FORM{domain} =~ /^\./ or $FORM{domain} =~ /\.\./)) {
+	print "Invalid domain name [".&html_escape($FORM{domain})."]";
+}
+elsif ($FORM{account} ne "" and ($FORM{account} =~ /[^a-zA-Z0-9\-\_\.\@\+]/ or $FORM{account} =~ /^\./)) {
+	print "Invalid account name [".&html_escape($FORM{account})."]";
+}
+elsif ($FORM{top} and $FORM{account} ne "" and $FORM{account} ne &domainowner($FORM{domain})) {
+	print "Account [".&html_escape($FORM{account})."] does not own domain [".&html_escape($FORM{domain})."]";
+}
+elsif ($FORM{action} =~ /^(saveforwarders|savefilters|savelimits|Edit Mail Forwarders|Edit Mail Filters)$/ and &domainowner($FORM{domain}) eq "") {
+	print "Domain [".&html_escape($FORM{domain})."] is not owned by a cPanel account";
 }
 elsif ($FORM{action} eq "Manage Mail Forwarders") {
 	my %userdomains;
@@ -170,7 +185,7 @@ elsif ($FORM{action} eq "Manage Mail Forwarders") {
 	foreach my $aliases (@forwarders) {
 		my ($alias,$recipient) = split(/: /,$aliases,2);
 		if ($alias eq "*") {$alias .= " (Default Address)"}
-		print "<tr><td>$alias</td><td>$recipient</td></tr>\n";
+		print "<tr><td>".&html_escape($alias)."</td><td>".&html_escape($recipient)."</td></tr>\n";
 		$total++;
 	}
 	unless ($total) {print "<tr><td colspan='2'>No entries found</td></tr>\n"}
@@ -205,7 +220,7 @@ elsif ($FORM{action} eq "Edit Mail Forwarders") {
 	print "<table class='table table-bordered table-striped'>\n";
 	print "<tr><td><textarea style='width:100%;' name='formdata' cols='80' rows='24'>\n";
 	foreach my $line (@confdata) {
-		print $line."\n";;
+		print &html_escape($line)."\n";
 	}
 	print "</textarea></td></tr></table>\n";
 	print "<p class='text-center'><input type='submit' class='btn btn-default' value='Change'></p>\n";
@@ -296,7 +311,7 @@ elsif ($FORM{action} eq "Edit Mail Filters") {
 	print "<div class='panel-body'><table class='table table-bordered table-striped'>\n";
 	print "<tr><td><textarea style='width:100%;' name='formdata' cols='80' rows='24'>\n";
 	foreach my $line (@confdata) {
-		print $line."\n";;
+		print &html_escape($line)."\n";
 	}
 	print "</textarea></td></tr></table>\n";
 	print "</div><div class='panel-footer text-center'><input type='submit' class='btn btn-default' value='Change'></div></div>\n";
@@ -354,7 +369,7 @@ elsif ($FORM{action} eq "Manage Mail Hourly Limits") {
 		if ($domainmaxemails > 0) {$maxemails = $domainmaxemails}
 		if ($maxemails eq "") {$maxemails = 0}
 
-		print "<p><form action='$script' method='post'><input type='hidden' name='domain' value='$FORM{domain}'><input type='submit' class='btn btn-default' name='action' value='Manage Mail Accounts'>&nbsp;&nbsp;<input type='submit' class='btn btn-default' name='action' value='Manage Mail Filters'>&nbsp;&nbsp;<input type='submit' class='btn btn-default' name='action' value='Manage Mail Accounts'></form></p>\n";
+		print "<p><form action='$script' method='post'><input type='hidden' name='domain' value='$FORM{domain}'><input type='submit' class='btn btn-default' name='action' value='Manage Mail Accounts'>&nbsp;&nbsp;<input type='submit' class='btn btn-default' name='action' value='Manage Mail Filters'>&nbsp;&nbsp;<input type='submit' class='btn btn-default' name='action' value='Manage Mail Forwarders'></form></p>\n";
 		print "<form action='$script' method='post'><input type='hidden' name='domain' value='$FORM{domain}'>\n";
 		print "<input type='hidden' name='action' value='savelimits'>\n";
 		print "<div class='panel panel-default'>\n";
@@ -367,6 +382,10 @@ elsif ($FORM{action} eq "Manage Mail Hourly Limits") {
 	} else {
 		print "<div class='bs-callout bs-callout-danger'>You must select a domain first</div>\n";
 	}
+	print "<hr><p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
+}
+elsif ($FORM{action} eq "savelimits" and $FORM{maxemails} !~ /^\d+$/) {
+	print "<div class='bs-callout bs-callout-danger'>Invalid hourly limit [".&html_escape($FORM{maxemails})."]: must be a whole number (0 = unlimited)</div>\n";
 	print "<hr><p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 }
 elsif ($FORM{action} eq "savelimits") {
@@ -407,64 +426,40 @@ elsif ($FORM{action} eq "savelimits") {
 	chomp @data;
 	print "<p>$cmd</p>\n";
 	foreach my $line (@data) {
-		print "$line<br />\n";
+		print &html_escape($line)."<br />\n";
 	}
 	print "<p>Changes saved.</p>\n";
 	print "<hr><p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 }
 elsif ($FORM{action} eq "viewmail") {
-	if (-f $FORM{file}) {
-		my %userdomains;
-		open (my $IN,"<","/etc/userdomains");
-		flock ($IN, LOCK_SH);
-		my @localusers = <$IN>;
-		close ($IN);
-		chomp @localusers;
-		foreach my $line (@localusers) {
-			my ($domain,$user) = split(/\: /,$line,2);
-			$userdomains{$domain} = $user;
-		}
-		my ($file, $filedir) = fileparse($FORM{file});
-		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
-		if ($homedir eq "" or $filedir !~ /^$homedir/) {
-			print "Invalid file [$FORM{file}]";
-		} else {
-			print "<table class='table table-bordered table-striped'>\n";
-			print "<thead><tr><th>View Email</th></tr></thead>";
-			print "<tr><td><pre style='white-space:pre-wrap;'>\n";
-			my @mail;
-			open (my $IN, "<", $FORM{file});
-			unless ($FORM{f}) {
-				my $x;
-				for ($x = 0; $x < 500;$x++) {
-					my $line  = <$IN>;
-					$line =~ s/&/&amp;/g;
-					$line =~ s/>/&gt;/g;
-					$line =~ s/</&lt;/g;
-					print $line;
-				}
-				unless (eof ($IN)) {
-					my $size = int((stat("$FORM{file}"))[7] / 1024);
-					print "</pre>\n";
-					print "...[truncated to 500 lines] <b><a href=\"$script?action=viewmail&f=1&domain=$FORM{domain}&file=$FORM{file}\">View full ($size KB) email</a></b>\n";
-				} else {
-					print "</pre>";
-				}
-			} else {
-				while (my $line = <$IN>) {
-					$line =~ s/&/&amp;/g;
-					$line =~ s/>/&gt;/g;
-					$line =~ s/</&lt;/g;
-					print $line;
-				}
-				print "</pre>";
+	my $owner = &domainowner($FORM{domain});
+	my $realfile = &mailpath($FORM{file}, $owner);
+	if ($realfile eq "" or !-f $realfile) {
+		print "Invalid file [".&html_escape($FORM{file})."]";
+	} else {
+		print "<table class='table table-bordered table-striped'>\n";
+		print "<thead><tr><th>View Email</th></tr></thead>";
+		print "<tr><td><pre style='white-space:pre-wrap;'>\n";
+		my $full = $FORM{f} ? 1 : 0;
+		my ($ok, $output) = &runasuser($owner, sub {
+			open (my $IN, "<", $realfile) or die "Unable to open file: $!\n";
+			my $x = 0;
+			while (my $line = <$IN>) {
+				if (!$full and $x >= 500) {print "\0TRUNCATED\0"; last}
+				print &html_escape($line);
+				$x++;
 			}
 			close ($IN);
-			print "</td></tr>\n";
-			print "</table>\n";
+		});
+		my $truncated = ($output =~ s/\0TRUNCATED\0//);
+		print $output;
+		print "</pre>\n";
+		if ($truncated) {
+			my $size = int((stat($realfile))[7] / 1024);
+			print "...[truncated to 500 lines] <b><a href=\"$script?action=viewmail&f=1&domain=$FORM{domain}&file=".&html_escape(&uri_escape($realfile))."\">View full ($size KB) email</a></b>\n";
 		}
-	} else {
-		print "File [$FORM{file}] not found";
+		print "</td></tr>\n";
+		print "</table>\n";
 	}
 }
 elsif ($FORM{action} eq "empty") {
@@ -478,24 +473,14 @@ elsif ($FORM{action} eq "empty") {
 	print "<p><form action='$script' method='post'><input type='hidden' name='domain' value='$FORM{domain}'><input type='hidden' name='action' value='Manage Mail Accounts'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 }
 elsif ($FORM{action} eq "Empty Mailbox") {
-	my %userdomains;
-	open (my $IN,"<","/etc/userdomains");
-	flock ($IN, LOCK_SH);
-	my @localusers = <$IN>;
-	close ($IN);
-	chomp @localusers;
-	foreach my $line (@localusers) {
-		my ($domain,$user) = split(/\: /,$line,2);
-		$userdomains{$domain} = $user;
-	}
+	my $owner = &domainowner($FORM{domain});
+	my $homedir = ( getpwnam($owner) )[7];
 	my $dir;
 	my $title;
 	if ($FORM{top}) {
-		my $homedir = ( getpwnam($FORM{account}) )[7];
 		$dir = "$homedir/mail";
 		$title = "$FORM{account} (cPanel user)";
 	} else {
-		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
 		$dir = "$homedir/mail/$FORM{domain}/$FORM{account}";
 		$title = "$FORM{account}\@$FORM{domain}";
 	}
@@ -504,32 +489,42 @@ elsif ($FORM{action} eq "Empty Mailbox") {
 	print "<thead><tr><th>$title</th></tr></thead>";
 	print "<tr><td>\n";
 
-	my @maildirs;
-	push @maildirs, $dir;
-	opendir (my $DIR, $dir);
-	while (my $file = readdir($DIR)) {
-		if ($file eq ".") {next}
-		if ($file eq "..") {next}
-		if (readlink "$dir/$file") {next}
-		if ((-d "$dir/$file") and (-d "$dir/$file/cur") and (-d "$dir/$file/new") and (-d "$dir/$file/tmp")) {push @maildirs, "$dir/$file"}
-	}
-	closedir ($DIR);
-	my $total = 0;
-	foreach my $line (@maildirs) {
-		foreach my $subdir ("/","/cur","/new","/tmp") {
-			opendir (my $DIR, "$line$subdir");
+	my $realdir = &mailpath($dir, $owner, 1);
+	if ($homedir eq "" or $realdir eq "" or !-d $realdir) {
+		print "<p>Invalid mailbox [".&html_escape($title)."]</p>";
+	} else {
+		my ($ok, $output) = &runasuser($owner, sub {
+			my @maildirs;
+			push @maildirs, $realdir;
+			opendir (my $DIR, $realdir);
 			while (my $file = readdir($DIR)) {
-				if ((-f "$line$subdir/$file") and ($file =~ /^\d+\./)) {
-					print ". ";
-					unlink ("$line$subdir/$file");
-					$total++;
-				}
+				if ($file eq ".") {next}
+				if ($file eq "..") {next}
+				if (-l "$realdir/$file") {next}
+				if ((-d "$realdir/$file") and (-d "$realdir/$file/cur") and (-d "$realdir/$file/new") and (-d "$realdir/$file/tmp")) {push @maildirs, "$realdir/$file"}
 			}
 			closedir ($DIR);
-		}
-		if (-e "$line$subdir/maildirsize") {unlink "$line$subdir/maildirsize"}
+			my $total = 0;
+			foreach my $line (@maildirs) {
+				foreach my $subdir ("/","/cur","/new","/tmp") {
+					if (-l "$line$subdir") {next}
+					opendir (my $DIR, "$line$subdir") or next;
+					while (my $file = readdir($DIR)) {
+						if ((-f "$line$subdir/$file") and (!-l "$line$subdir/$file") and ($file =~ /^\d+\./)) {
+							print ". ";
+							unlink ("$line$subdir/$file");
+							$total++;
+						}
+					}
+					closedir ($DIR);
+				}
+				if (-f "$line/maildirsize" and !-l "$line/maildirsize") {unlink "$line/maildirsize"}
+			}
+			print "<p>Total emails removed: $total</p>";
+		});
+		print $output;
 	}
-	print "<p>Total emails removed: $total</p></td></tr>\n";
+	print "</td></tr>\n";
 	print "</table>\n";
 	print "<p><form action='$script' method='post'><input type='hidden' name='domain' value='$FORM{domain}'><input type='hidden' name='action' value='Manage Mail Accounts'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 }
@@ -554,6 +549,13 @@ elsif ($FORM{action} eq "view") {
 		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
 		$dir = "$homedir/mail/$FORM{domain}/$FORM{account}";
 		$title = "$FORM{account}\@$FORM{domain}";
+	}
+	my $realdir = &mailpath($dir, &domainowner($FORM{domain}), 1);
+	if ($realdir eq "" or !-d $realdir) {
+		print "<div class='bs-callout bs-callout-danger'>Invalid mailbox [".&html_escape($title)."]</div>\n";
+		$dir = "/nonexistent-cmm-mailbox";
+	} else {
+		$dir = $realdir;
 	}
 
 	my $topdir = $FORM{topdir};
@@ -605,8 +607,8 @@ elsif ($FORM{action} eq "view") {
 		print "<form action='$script' method='post' name='listmail'><input type='hidden' name='domain' value='$FORM{domain}'><input type='hidden' name='account' value='$FORM{account}'><input type='hidden' name='action' value='bulkdelete'><input type='hidden' name='topdir' value='$topdir'><input type='hidden' name='top' value='$FORM{top}'>\n";
 		print "<table class='table table-bordered table-striped'>\n";
 		print "<thead><tr><th colspan='6'>$title</th></tr></thead>";
-		print "<tr><td colspan='6'><code>$showdir</code> <a class='btn btn-primary glyphicon glyphicon-level-up' href=\"$script?action=view&domain=$FORM{domain}&account=$FORM{account}&top=$FORM{top}\" data-tooltip='tooltip' title='Go Up'></a> <a class='btn btn-warning glyphicon glyphicon-trash' href=\"$script?action=emptydir&domain=$FORM{domain}&account=$FORM{account}&file=$dir$showdir\" data-tooltip='tooltip' title='Empty Directory' target='_blank' onClick='return confirmSubmit()'></a>";
-		if ($mailscanner) {print " <a class='btn btn-success glyphicon glyphicon-flag' href=\"$script?action=salearn&domain=$FORM{domain}&account=$FORM{account}&file=$dir$showdir\" data-tooltip='tooltip' title='Run SA Learn for spam' target='_blank'></a>"}
+		print "<tr><td colspan='6'><code>$showdir</code> <a class='btn btn-primary glyphicon glyphicon-level-up' href=\"$script?action=view&domain=$FORM{domain}&account=$FORM{account}&top=$FORM{top}\" data-tooltip='tooltip' title='Go Up'></a> <a class='btn btn-warning glyphicon glyphicon-trash' href=\"$script?action=emptydir&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Empty Directory' target='_blank' onClick='return confirmSubmit()'></a>";
+		if ($mailscanner) {print " <a class='btn btn-success glyphicon glyphicon-flag' href=\"$script?action=salearn&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Run SA Learn for spam' target='_blank'></a>"}
 		print "</td></tr>\n";
 		print "<thead><tr><th>\#</th><th>Del</th><th>Subject</th><th>Date</th><th>Size</th><th>&nbsp;</th></tr></thead>\n";
 	}
@@ -625,14 +627,15 @@ elsif ($FORM{action} eq "view") {
 	my $class = "tdshade2_noborder";
 	foreach my $line (@maildirs) {
 		foreach my $subdir ("/cur","/new","/tmp") {
-			opendir (my $DIR, "$dir$line$subdir");
+			if (-l "$dir$line$subdir") {next}
+			opendir (my $DIR, "$dir$line$subdir") or next;
 			my @files = readdir($DIR);
 			closedir ($DIR);
 
 			my $dirtot = 0;
 			my $dirsize = 0;
 			foreach my $file (sort @files) {
-				if ((-f "$dir$line$subdir/$file") and ($file =~ /^(\d+)\./)) {
+				if ((-f "$dir$line$subdir/$file") and (!-l "$dir$line$subdir/$file") and ($file =~ /^(\d+)\./)) {
 					if ("$line$subdir" ne $topdir) {
 						$dirtot++;
 						$dirsize += (stat("$dir$line$subdir/$file"))[7];
@@ -657,9 +660,8 @@ elsif ($FORM{action} eq "view") {
 					if ($tmp[0]) {$subject = $tmp[0]}
 					if (length($subject) > 50) {$subject = substr($subject,0,47)."..."}
 					$subject =~ s/subject://ig;
-					$subject =~ s/>/&gt;/g;
-					$subject =~ s/</&lt;/g;
 					if ($subject =~ /^\s*$/) {$subject = "[no subject]"}
+					$subject = &html_escape($subject);
 
 					($min, $hrs, $day, $month, $year) = (localtime($date)) [1,2,3,4,5];
 					$date = sprintf("%04d-%02d-%02d %02d:%02d\n", $year+1900, $month+1, $day, $hrs, $min);
@@ -668,9 +670,10 @@ elsif ($FORM{action} eq "view") {
 					$total++;
 
 					print "<tr id='tr$total'><td>$total</td>";
-					print "<td><input type='checkbox' name='cmmdel_$total' value='$dir$line$subdir/$file'></td>";
-					print "<td><a class='btn btn-default modalButton' data-toggle='modal' data-src='$script?action=viewmail&domain=$FORM{domain}&account=$FORM{account}&file=".&uri_escape($dir.$line.$subdir)."/$file' data-height='500px' data-width='100%' data-target='#myModal' href='#'>$subject</a></td><td>$date</td><td>$size KB</td>\n";
-					print "<td><a class='btn btn-danger glyphicon glyphicon-remove modalButton' data-toggle='modal' data-src='$script?action=deletemail&domain=$FORM{domain}&account=$FORM{account}&file=".&uri_escape($dir.$line.$subdir)."/$file' data-height='500px' data-width='100%' data-target='#myModal' href='#' data-tooltip='tooltip' title='Delete Email' onclick='\$(\"#tr$total\").hide()'></a></td></tr>\n";
+					my $fileurl = &html_escape(&uri_escape("$dir$line$subdir/$file"));
+					print "<td><input type='checkbox' name='cmmdel_$total' value='".&html_escape("$dir$line$subdir/$file")."'></td>";
+					print "<td><a class='btn btn-default modalButton' data-toggle='modal' data-src='$script?action=viewmail&domain=$FORM{domain}&account=$FORM{account}&file=$fileurl' data-height='500px' data-width='100%' data-target='#myModal' href='#'>$subject</a></td><td>$date</td><td>$size KB</td>\n";
+					print "<td><a class='btn btn-danger glyphicon glyphicon-remove modalButton' data-toggle='modal' data-src='$script?action=deletemail&domain=$FORM{domain}&account=$FORM{account}&file=$fileurl' data-height='500px' data-width='100%' data-target='#myModal' href='#' data-tooltip='tooltip' title='Delete Email' onclick='\$(\"#tr$total\").hide()'></a></td></tr>\n";
 				}
 			}
 			if (($topdir eq "/") and ($dirtot > 0)) {
@@ -722,148 +725,107 @@ elsif ($FORM{action} eq "view") {
 	print  "</script>\n";
 }
 elsif ($FORM{action} eq "deletemail") {
-	if (-f $FORM{file}) {
-		my %userdomains;
-		open (my $IN,"<","/etc/userdomains");
-		flock ($IN, LOCK_SH);
-		my @localusers = <$IN>;
-		close ($IN);
-		chomp @localusers;
-		foreach my $line (@localusers) {
-			my ($domain,$user) = split(/\: /,$line,2);
-			$userdomains{$domain} = $user;
-		}
-		my ($file, $filedir) = fileparse($FORM{file});
-		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
-		if ($homedir eq "" or $filedir !~ /^$homedir/) {
-			print "Invalid file [$FORM{file}]";
-		} else {
-			print "<table class='table table-bordered table-striped'>\n";
-			print "<thead><tr><th>Delete Email</th></tr></thead>";
-			unlink $FORM{file};
-			my ($file, $filedir) = fileparse($FORM{file});
-			if (-e "$filedir/../maildirsize") {unlink "$filedir/../maildirsize"}
-			print "<tr><td>Email deleted</td></tr>\n";
-			print "</table>\n";
-		}
+	my $owner = &domainowner($FORM{domain});
+	my $realfile = &mailpath($FORM{file}, $owner);
+	if ($realfile eq "" or !-f $realfile) {
+		print "Invalid file [".&html_escape($FORM{file})."]";
 	} else {
-		print "File [$FORM{file}] not found";
+		print "<table class='table table-bordered table-striped'>\n";
+		print "<thead><tr><th>Delete Email</th></tr></thead>";
+		my ($ok, $output) = &runasuser($owner, sub {
+			my ($file, $filedir) = fileparse($realfile);
+			if (unlink $realfile) {
+				if (-f "$filedir/../maildirsize" and !-l "$filedir/../maildirsize") {unlink "$filedir/../maildirsize"}
+				print "Email deleted";
+			} else {
+				print "Unable to delete email: ".&html_escape("$!");
+			}
+		});
+		print "<tr><td>$output</td></tr>\n";
+		print "</table>\n";
 	}
 }
 elsif ($FORM{action} eq "emptydir") {
-	if (-d $FORM{file}) {
-		my %userdomains;
-		open (my $IN,"<","/etc/userdomains");
-		flock ($IN, LOCK_SH);
-		my @localusers = <$IN>;
-		close ($IN);
-		chomp @localusers;
-		chomp @localusers;
-		foreach my $line (@localusers) {
-			my ($domain,$user) = split(/\: /,$line,2);
-			$userdomains{$domain} = $user;
-		}
-		my ($file, $filedir) = fileparse($FORM{file});
-		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
-		if ($homedir eq "" or $filedir !~ /^$homedir/) {
-			print "Invalid directory [$FORM{file}]";
-		} else {
+	my $owner = &domainowner($FORM{domain});
+	my $realdir = &mailpath($FORM{file}, $owner, 1);
+	if ($realdir eq "" or !-d $realdir) {
+		print "Invalid directory [".&html_escape($FORM{file})."]";
+	} else {
+		print "<table class='table table-bordered table-striped'>\n";
+		print "<thead><tr><th>Empty Directory [".&html_escape($realdir)."]</th></tr></thead>";
+		print "<tr><td>";
+		my ($ok, $output) = &runasuser($owner, sub {
 			my $total = 0;
-			print "<table class='table table-bordered table-striped'>\n";
-			print "<thead><tr><th>Empty Directory [$FORM{file}]</th></tr></thead>";
-			print "<tr><td>";
-			opendir (my $DIR, $FORM{file});
+			opendir (my $DIR, $realdir) or die "Unable to open directory: $!\n";
 			while (my $file = readdir($DIR)) {
-				if (readlink "$FORM{file}/$file") {next}
-				if ((-f "$FORM{file}/$file") and ($file =~ /^\d+\./)) {
+				if (-l "$realdir/$file") {next}
+				if ((-f "$realdir/$file") and ($file =~ /^\d+\./)) {
 					print ". ";
-					unlink ("$FORM{file}/$file");
+					unlink ("$realdir/$file");
 					$total++;
 				}
 			}
-			if (-e "$FORM{file}/../maildirsize") {unlink "$FORM{file}/../maildirsize"}
 			closedir ($DIR);
-			print "<p>Total emails removed: $total</td></tr>\n";
-			print "<tr><td>Directory emptied</td></tr>\n";
-			print "</table>\n";
-		}
-	} else {
-		print "Directory [$FORM{file}] not found";
+			if (-f "$realdir/../maildirsize" and !-l "$realdir/../maildirsize") {unlink "$realdir/../maildirsize"}
+			print "<p>Total emails removed: $total</p>";
+		});
+		print "$output</td></tr>\n";
+		print "<tr><td>Directory emptied</td></tr>\n";
+		print "</table>\n";
 	}
 }
 elsif ($FORM{action} eq "salearn") {
-	if (-d $FORM{file}) {
-		my %userdomains;
-		open (my $IN,"<","/etc/userdomains");
-		flock ($IN, LOCK_SH);
-		my @localusers = <$IN>;
-		close ($IN);
-		chomp @localusers;
-		foreach my $line (@localusers) {
-			my ($domain,$user) = split(/\: /,$line,2);
-			$userdomains{$domain} = $user;
-		}
-		my ($file, $filedir) = fileparse($FORM{file});
-		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
-		if ($homedir eq "" or $filedir !~ /^$homedir/) {
-			print "Invalid file [$FORM{file}]";
-		} else {
-			$| = 1; ## no critic
-			print "<table class='table table-bordered table-striped'>\n";
-			print "<thead><tr><th>Running sa-learn for spam against [$FORM{file}]</th></tr></thead>";
-			print "<tr><td><p>This may take some time depending on the number of emails and the speed of SpamAssassin:</p>\n<pre>\n\# /usr/local/cpanel/3rdparty/bin/sa-learn --spam --showdots $FORM{file}\n";
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, "/usr/local/cpanel/3rdparty/bin/sa-learn", "--spam", "--showdots", $FORM{file});
-			while (<$childout>) {print $_}
-			waitpid ($cmdpid, 0);
-			print "</pre>\n</td></tr>\n";
-			print "</table>\n";
-			print "<script>window.opener.location.reload()</script>\n";
-		}
+	my $owner = &domainowner($FORM{domain});
+	my $realdir = &mailpath($FORM{file}, $owner, 1);
+	if ($realdir eq "" or !-d $realdir) {
+		print "Invalid directory [".&html_escape($FORM{file})."]";
 	} else {
-		print "File [$FORM{file}] not found";
+		$| = 1; ## no critic
+		my $showdir = &html_escape($realdir);
+		print "<table class='table table-bordered table-striped'>\n";
+		print "<thead><tr><th>Running sa-learn for spam against [$showdir]</th></tr></thead>";
+		print "<tr><td><p>This may take some time depending on the number of emails and the speed of SpamAssassin:</p>\n<pre>\n\# /usr/local/cpanel/3rdparty/bin/sa-learn --spam --showdots $showdir\n";
+		my ($childin, $childout);
+		my $cmdpid = open3($childin, $childout, $childout, "/usr/local/cpanel/3rdparty/bin/sa-learn", "--spam", "--showdots", $realdir);
+		while (<$childout>) {print &html_escape($_)}
+		waitpid ($cmdpid, 0);
+		print "</pre>\n</td></tr>\n";
+		print "</table>\n";
+		print "<script>window.opener.location.reload()</script>\n";
 	}
 }
 elsif ($FORM{action} eq "bulkdelete") {
-	my $total = 0;
-	my $anyfile;
-	my %userdomains;
-	open (my $IN,"<","/etc/userdomains");
-	flock ($IN, LOCK_SH);
-	my @localusers = <$IN>;
-	close ($IN);
-	chomp @localusers;
-	foreach my $line (@localusers) {
-		my ($domain,$user) = split(/\: /,$line,2);
-		$userdomains{$domain} = $user;
-	}
+	my $owner = &domainowner($FORM{domain});
+	my @delfiles;
 	print "<table class='table table-bordered table-striped'>\n";
 	print "<thead><tr><th>Delete Selected Mails</th></tr></thead>";
 	print "<tr><td>";
-	for ($x = 1; $x <= $FORM{total} ;$x++) {
+	for (my $x = 1; $x <= $FORM{total} ;$x++) {
 		my $delfile = $FORM{"cmmdel_$x"};
-		if (-f $delfile) {
-			my ($file, $filedir) = fileparse($delfile);
-			my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
-			if ($homedir eq "" or $filedir !~ /^$homedir/) {
-				print "Invalid file [$delfile]";
-			} else {
-				unlink ($delfile);
+		if ($delfile eq "") {next}
+		my $realfile = &mailpath($delfile, $owner);
+		if ($realfile eq "" or !-f $realfile) {
+			print "Invalid file [".&html_escape($delfile)."]<br>\n";
+		} else {
+			push @delfiles, $realfile;
+		}
+	}
+	my ($ok, $output) = &runasuser($owner, sub {
+		my $total = 0;
+		my %dirs;
+		foreach my $realfile (@delfiles) {
+			if (unlink ($realfile)) {
 				$total++;
-				$anyfile = $delfile;
+				my ($file, $filedir) = fileparse($realfile);
+				$dirs{$filedir} = 1;
 			}
 		}
-	}
-	my ($file, $filedir) = fileparse($anyfile);
-	if (-d $filedir) {
-		my $homedir = ( getpwnam($userdomains{$FORM{domain}}) )[7];
-		if ($homedir eq "" or $filedir !~ /^$homedir/) {
-			print "Invalid directory [$filedir]";
-		} else {
-			if (-e "$filedir/../maildirsize") {unlink "$filedir/../maildirsize"}
+		foreach my $filedir (keys %dirs) {
+			if (-f "$filedir/../maildirsize" and !-l "$filedir/../maildirsize") {unlink "$filedir/../maildirsize"}
 		}
-	}
-	print "<p>Total emails removed: $total</td></tr>\n";
+		print "<p>Total emails removed: $total</p>";
+	});
+	print "$output</td></tr>\n";
 	print "</table>\n";
 	print "<hr><p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 }
@@ -1128,7 +1090,7 @@ elsif (($FORM{action} =~ /^Mail Quota Report \((.*)\)/) or ($FORM{action} eq "Ma
 		chomp @localusers;
 		foreach my $line (@localusers) {
 			($user,undef) = split(/\:/,$line,2);
-			if ($user) {push @accounts,$user}
+			if ($user =~ /^[a-zA-Z0-9\-\_\+][a-zA-Z0-9\-\_\.\+]*$/) {push @accounts,$user}
 		}
 		@accounts = sort @accounts;
 		unshift @accounts,$userdomains{$domain};
@@ -1203,9 +1165,10 @@ elsif (($FORM{action} =~ /^Mail Quota Report \((.*)\)/) or ($FORM{action} eq "Ma
 				} else {
 					foreach my $line (@maildirs) {
 						foreach my $subdir ("/","/cur","/new","/tmp") {
-							opendir (my $DIR, "$line$subdir");
+							if (-l "$line$subdir") {next}
+							opendir (my $DIR, "$line$subdir") or next;
 							while (my $file = readdir($DIR)) {
-								if ((-f "$line$subdir/$file") and ($file =~ /^\d+\./)) {
+								if ((-f "$line$subdir/$file") and (!-l "$line$subdir/$file") and ($file =~ /^\d+\./)) {
 									$used += (stat("$line$subdir/$file"))[7];
 									$files++;
 								}
@@ -1596,7 +1559,8 @@ sub drop {
 	my (undef,undef,$uid,$gid,undef,undef,undef,$home) = getpwnam($user);
 	if ($> == 0) {
 		chdir($home);
-		$) = $( = $gid; ## no critic
+		$( = $gid; ## no critic
+		$) = "$gid $gid"; ## no critic - also resets supplementary groups
 		$> = $< = $uid; ## no critic
 		if (($) != $gid) or ($> != $uid) or ($( != $gid) or ($< != $uid)) {print "Failed to drop privileges ($uid:$gid)\n";exit} ## no critic
 		$ENV{'REMOTE_USER'} = $user; ## no critic
@@ -1604,6 +1568,95 @@ sub drop {
 	return
 }
 # end drop
+###############################################################################
+# start html_escape
+sub html_escape {
+	my $string = shift;
+	return "" unless defined $string;
+	$string =~ s/&/&amp;/g;
+	$string =~ s/</&lt;/g;
+	$string =~ s/>/&gt;/g;
+	$string =~ s/"/&quot;/g;
+	$string =~ s/'/&#39;/g;
+	return $string;
+}
+# end html_escape
+###############################################################################
+# start domainowner
+# Returns the cPanel user that owns $domain according to /etc/userdomains, or ""
+my %domainowners;
+sub domainowner {
+	my $domain = shift;
+	return "" if !defined $domain or $domain eq "";
+	unless (%domainowners) {
+		open (my $IN, "<", "/etc/userdomains") or return "";
+		flock ($IN, LOCK_SH);
+		while (my $line = <$IN>) {
+			chomp $line;
+			my ($dom, $owner) = split(/:\s*/, $line, 2);
+			next if !defined $owner or $owner eq "" or $owner eq "nobody";
+			$domainowners{$dom} = $owner;
+		}
+		close ($IN);
+	}
+	return $domainowners{$domain} // "";
+}
+# end domainowner
+###############################################################################
+# start mailpath
+# Resolves $path (following symlinks) and returns it only if it lies inside
+# $owner's ~/mail directory. With $allowroot, ~/mail itself is also accepted.
+# Returns "" otherwise.
+sub mailpath {
+	my ($path, $owner, $allowroot) = @_;
+	return "" if !defined $path or $path eq "" or !defined $owner or $owner eq "";
+	my ($uid, $homedir) = (getpwnam($owner))[2,7];
+	return "" if !defined $uid or $uid == 0 or !defined $homedir or $homedir eq "";
+	my $mailroot = abs_path("$homedir/mail");
+	my $real = abs_path($path);
+	return "" if !defined $mailroot or !defined $real or $mailroot eq "" or $mailroot eq "/";
+	return $real if $allowroot and $real eq $mailroot;
+	return $real if index($real, "$mailroot/") == 0;
+	return "";
+}
+# end mailpath
+###############################################################################
+# start runasuser
+# Runs $code in a forked child with root privileges permanently dropped to
+# $owner, so that symlinks or races in user-owned mail directories cannot be
+# used to read or delete files the user could not touch themselves. Anything
+# the child prints is captured and returned as ($ok, $output).
+sub runasuser {
+	my ($owner, $code) = @_;
+	my ($uid, $gid, $homedir) = (getpwnam($owner))[2,3,7];
+	return (0, "Unable to find user [".&html_escape($owner)."]") if !defined $uid or $uid == 0;
+	pipe (my $READ, my $WRITE) or return (0, "Unable to create pipe: ".&html_escape("$!"));
+	my $pid = fork();
+	return (0, "Unable to fork: ".&html_escape("$!")) unless defined $pid;
+	if ($pid == 0) {
+		close ($READ);
+		select ($WRITE);
+		$| = 1; ## no critic
+		my $status = 0;
+		eval {
+			$( = $gid; ## no critic
+			$) = "$gid $gid"; ## no critic
+			$< = $> = $uid; ## no critic
+			if ($< != $uid or $> != $uid or $( != $gid or $) != $gid) {die "Failed to drop privileges ($uid:$gid)\n"}
+			chdir ($homedir);
+			$code->();
+		};
+		if ($@) {print &html_escape($@); $status = 1}
+		close ($WRITE);
+		_exit($status);
+	}
+	close ($WRITE);
+	my $output = do {local $/; <$READ>};
+	close ($READ);
+	waitpid ($pid, 0);
+	return ($? == 0 ? 1 : 0, $output // "");
+}
+# end runasuser
 ###############################################################################
 sub uri_escape {
 	my $string = shift;

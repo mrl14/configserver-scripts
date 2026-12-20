@@ -1,5 +1,27 @@
 ChangeLog:
 
+v3.01  - Security: HTML-escape mail forwarders, filters, subjects, file names
+         and other data read from user-owned files to prevent stored XSS in
+         the root WHM session
+
+         Security: resolve file and directory paths with realpath and require
+         them to be inside the owning cPanel user's ~/mail directory (fixes
+         path traversal in viewmail, deletemail, bulkdelete, emptydir,
+         salearn)
+
+         Security: read and delete mail files in a child process running as
+         the mailbox owner so symlinks in user mail directories cannot reach
+         root-owned files
+
+         Security: validate hourly limit, topdir, top, space, percent and
+         domain/account inputs; top-level mailbox actions now require the
+         account to own the domain
+
+         Fixed: Hourly Limits page linked to Manage Mail Accounts twice
+         instead of Manage Mail Forwarders
+
+         Fixed: privilege drop now also clears supplementary groups
+
 v3.00  - Changed license to GPLv3
 
 v2.08  - Added workaround for iOS issue with bootstrap modals
