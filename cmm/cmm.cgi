@@ -41,7 +41,7 @@ require Cpanel::Version::Tiny;
 # start main
 
 our ($class, $day, $hrs, $images, $min, $month, $myv, $script, $subdir, $used,
-    $user, $versionfile, $x, $year, @localdomains, %FORM, $downloadserver);
+    $user, $versionfile, $x, $year, @localdomains, %FORM);
 
 %FORM = Cpanel::Form::parseform();
 
@@ -63,8 +63,6 @@ flock ($IN, LOCK_SH);
 $myv = <$IN>;
 close ($IN);
 chomp $myv;
-
-$downloadserver = &getdownloadserver;
 
 my $thisapp = "cmm";
 my $reregister;
@@ -1409,38 +1407,6 @@ elsif ($FORM{action} eq "Disable GreyListing") {
 	}
 	print "<hr><p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
 }
-elsif ($FORM{action} eq "upgrade") {
-	$| = 1; ## no critic
-
-	print "<pre>";
-
-	if (-e "/usr/src/cmm.tgz") {unlink ("/usr/src/cmm.tgz") or die $!}
-	print "Retrieving new cmm package...\n";
-
-	my ($status, $text) = &urlget("https://$downloadserver/cmm.tgz","/usr/src/cmm.tgz");
-	if ($status) {print "Oops: $text\n"}
-
-	if (! -z "/usr/src/cmm.tgz") {
-		print "Unpacking new cmm package...\n";
-		print "<pre>";
-		&printcmd("cd /usr/src ; tar -xzf cmm.tgz ; cd cmm ; sh install.sh 2>&1");
-		print "</pre>";
-		print "Tidying up...\n";
-		print "<pre>";
-		&printcmd("rm -Rfv /usr/src/cmm*");
-		print "</pre>";
-		print "...All done.\n";
-	}
-	print "</pre>";
-
-	open (my $IN, "<",$versionfile) or die $!;
-	flock ($IN, LOCK_SH);
-	$myv = <$IN>;
-	close ($IN);
-	chomp $myv;
-
-	print "<hr><p><form action='$script' method='post'><input type='submit' class='btn btn-default' value='Return'></form></p>\n";
-}
 else {
 	open (my $IN, "<","/etc/userdomains");
 	flock ($IN, LOCK_SH);
@@ -1500,46 +1466,7 @@ else {
 		print "<div class='bs-callout bs-callout-danger'><h4>WARNING: Using GreyListing can and will lead to lost legitimate emails. It can also cause significant problems with Password Verification systems. See <a href='https://en.wikipedia.org/wiki/Greylisting#Disadvantages' target='_blank'>this article</a> for more information</h4></div>\n";
 	}
 
-	my $retry = 0;
-	my $retrytime = 300;
-	print "<table class='table table-bordered table-striped'>\n";
-	print "<thead><tr><th colspan='2'>Upgrade</th></tr></thead>";
-	if (-e "/usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck") {
-		open (my $IN, "<", "/usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck");
-		flock ($IN, LOCK_SH);
-		my $time = <$IN>;
-		close ($IN);
-		chomp $time;
-		$retry = time - $time;
-		if ($retry > $retrytime) {unlink ("/usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck")}
-	}
-	unless (-e "/usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck") {
-		my ($status, $text) = &urlget("https://$downloadserver/cmm/cmmversion.txt");
-		my $actv = $text;
-		my $up = 0;
-
-		if ($actv ne "") {
-			if ($actv =~ /^[\d\.]*$/) {
-				if ($actv > $myv) {
-					print "<tr><form action='$script' method='post'><td><input type='hidden' name='action' value='upgrade'><input type='submit' class='btn btn-default' value='Upgrade cmm'></td><td width='100%'><b>A new version of cmm (v$actv) is available. Upgrading will retain your settings<br><a href='https://$downloadserver/cmm/CHANGELOG.txt' target='_blank'>View ChangeLog</a></b></td></form></tr>\n";
-				} else {
-					print "<tr><td colspan='2'>You are running the latest version of cmm.<br>An Upgrade button will appear here if a new version becomes available</td></tr>\n";
-				}
-				$up = 1;
-			}
-		}
-		unless ($up) {
-			sysopen (my $OUT, "/usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck", O_WRONLY | O_CREAT);
-			flock ($OUT, LOCK_EX);
-			print $OUT time;
-			close ($OUT);
-			print "<tr><td colspan='2'>Unable to connect to http://www.configserver.com, retry in $retrytime seconds.<br>An Upgrade button will appear here if new version is detected</td></tr>\n";
-		}
-	} else {
-			print "<tr><td colspan='2'>Unable to connect to http://www.configserver.com, retry in ".($retrytime - $retry)." seconds.<br>An Upgrade button will appear here if new version is detected</td></tr>\n";
-	}
-
-	print "</table></form>\n";
+	print "</form>\n";
 }
 
 print "<pre>cmm: v$myv</pre>";
@@ -1714,87 +1641,6 @@ sub uri_escape {
 }
 
 ###############################################################################
-# start urlget (v1.3)
-#
-# Examples:
-#my ($status, $text) = &urlget("http://prdownloads.sourceforge.net/clamav/clamav-0.92.tar.gz","/tmp/clam.tgz");
-#if ($status) {print "Oops: $text\n"}
-#
-#my ($status, $text) = &urlget("http://www.configserver.com/free/msfeversion.txt");
-#if ($status) {print "Oops: $text\n"} else {print "Version: $text\n"}
-#
-sub urlget {
-	my $url = shift;
-	my $file = shift;
-	my $status = 0;
-	my $timeout = 1200;
-	local $SIG{PIPE} = 'IGNORE';
-
-	use LWP::UserAgent;
-	my $ua = LWP::UserAgent->new;
-	$ua->timeout(30);
-	my $req = HTTP::Request->new(GET => $url);
-	my $res;
-	my $text;
-
-	($status, $text) = eval {
-		local $SIG{__DIE__} = undef;
-		local $SIG{'ALRM'} = sub {die "Download timeout after $timeout seconds"};
-		alarm($timeout);
-		if ($file) {
-			$|=1; ## no critic
-			my $expected_length;
-			my $bytes_received = 0;
-			my $per = 0;
-			my $oldper = 0;
-			open (my $OUT, ">", "$file\.tmp") or return (1, "Unable to open $file\.tmp: $!");
-			binmode ($OUT);
-			print "...0\%\n";
-			$res = $ua->request($req,
-				sub {
-				my($chunk, $res) = @_;
-				$bytes_received += length($chunk);
-				unless (defined $expected_length) {$expected_length = $res->content_length || 0}
-				if ($expected_length) {
-					my $per = int(100 * $bytes_received / $expected_length);
-					if ((int($per / 5) == $per / 5) and ($per != $oldper)) {
-						print "...$per\%\n";
-						$oldper = $per;
-					}
-				} else {
-					print ".";
-				}
-				print $OUT $chunk;
-			});
-			close ($OUT);
-			print "\n";
-		} else {
-			$res = $ua->request($req);
-		}
-		alarm(0);
-		if ($res->is_success) {
-			if ($file) {
-				rename ("$file\.tmp","$file") or return (1, "Unable to rename $file\.tmp to $file: $!");
-				return (0, $file);
-			} else {
-				return (0, $res->content);
-			}
-		} else {
-			return (1, "Unable to download: ".$res->message);
-		}
-	};
-	alarm(0);
-	if ($@) {
-		return (1, $@);
-	}
-	if ($text) {
-		return ($status,$text);
-	} else {
-		return (1, "Download timeout after $timeout seconds");
-	}
-}
-# end urlget
-###############################################################################
 ## start printcmd
 sub printcmd {
 	my @command = @_;
@@ -1805,31 +1651,6 @@ sub printcmd {
 	return;
 }
 ## end printcmd
-###############################################################################
-## start getdownloadserver
-sub getdownloadserver {
-	my @servers;
-	my $downloadservers = "/usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm/downloadservers";
-	my $chosen;
-	if (-e $downloadservers) {
-		open (my $DOWNLOAD, "<", $downloadservers);
-		flock ($DOWNLOAD, LOCK_SH);
-		my @data = <$DOWNLOAD>;
-		close ($DOWNLOAD);
-		chomp @data;
-		foreach my $line (@data) {
-			if ($line =~ /^download/) {push @servers, $line}
-		}
-##		foreach my $line (slurp($downloadservers)) {
-##			$line =~ s/$cleanreg//g;
-##			if ($line =~ /^download/) {push @servers, $line}
-##		}
-		$chosen = $servers[rand @servers];
-	}
-	if ($chosen eq "") {$chosen = "download.configserver.com"}
-	return $chosen;
-}
-## end getdownloadserver
 ###############################################################################
 
 1;

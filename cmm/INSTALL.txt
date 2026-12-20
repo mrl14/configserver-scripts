@@ -1,8 +1,8 @@
-To install or upgrade cmm simply do the following from the root shell via SSH:
+To install or upgrade cmm, copy cmm.tgz from this repository
+to /usr/src on the server (download.configserver.com no longer exists), then do the following from the root shell via SSH:
 
 cd /usr/src
-rm -fv /usr/src/cmm.tgz
-wget http://download.configserver.com/cmm.tgz
+# copy cmm.tgz from this repository to /usr/src first
 tar -xzf cmm.tgz
 cd cmm
 sh install.sh
@@ -14,8 +14,7 @@ Then login to WHM and scroll to the bottom of the left hand menu and you should 
 If you want to uninstall, simply:
 
 cd /usr/src
-rm -fv /usr/src/cmm.tgz
-wget http://download.configserver.com/cmm.tgz
+# copy cmm.tgz from this repository to /usr/src first
 tar -xzf cmm.tgz
 cd cmm
 sh uninstall.sh
