@@ -146,7 +146,7 @@ $FORM{top} = $FORM{top} ? 1 : 0;
 foreach my $key ("space","percent","total") {
 	if ($FORM{$key} ne "" and $FORM{$key} !~ /^\d+$/) {$FORM{$key} = ""}
 }
-if ($FORM{topdir} ne "" and ($FORM{topdir} =~ /[^\w\-\.\/]/ or $FORM{topdir} =~ /(^|\/)\.\.(\/|$)/)) {$FORM{topdir} = ""}
+if ($FORM{topdir} ne "" and ($FORM{topdir} =~ /[\x00-\x1f]/ or $FORM{topdir} =~ /(^|\/)\.\.(\/|$)/)) {$FORM{topdir} = ""}
 
 if ($FORM{domain} ne "" and ($FORM{domain} =~ /[^\w\-\.]/ or $FORM{domain} =~ /^\./ or $FORM{domain} =~ /\.\./)) {
 	print "Invalid domain name [".&html_escape($FORM{domain})."]";
@@ -157,7 +157,7 @@ elsif ($FORM{account} ne "" and ($FORM{account} =~ /[^a-zA-Z0-9\-\_\.\@\+]/ or $
 elsif ($FORM{top} and $FORM{account} ne "" and $FORM{account} ne &domainowner($FORM{domain})) {
 	print "Account [".&html_escape($FORM{account})."] does not own domain [".&html_escape($FORM{domain})."]";
 }
-elsif ($FORM{action} =~ /^(saveforwarders|savefilters|savelimits|Edit Mail Forwarders|Edit Mail Filters)$/ and &domainowner($FORM{domain}) eq "") {
+elsif ($FORM{action} =~ /^(saveforwarders|savefilters|savelimits|Edit Mail Forwarders|Edit Mail Filters|changequota|Change Password|Delete Mailbox|Add Mailbox)$/ and &domainowner($FORM{domain}) eq "") {
 	print "Domain [".&html_escape($FORM{domain})."] is not owned by a cPanel account";
 }
 elsif ($FORM{action} eq "Manage Mail Forwarders") {
@@ -363,7 +363,7 @@ elsif ($FORM{action} eq "Manage Mail Hourly Limits") {
 
 		foreach my $line (@confdata) {
 			if ($line =~ /^MAX_EMAIL_PER_HOUR=(\d+)/) {$usermaxemails = $1}
-			if ($line =~ /^MAX_EMAIL_PER_HOUR-$FORM{domain}=(\d+)/) {$domainmaxemails = $1}
+			if ($line =~ /^MAX_EMAIL_PER_HOUR-\Q$FORM{domain}\E=(\d+)/) {$domainmaxemails = $1}
 		}
 		if ($usermaxemails > 0) {$maxemails = $usermaxemails}
 		if ($domainmaxemails > 0) {$maxemails = $domainmaxemails}
@@ -408,15 +408,22 @@ elsif ($FORM{action} eq "savelimits") {
 
 	my @newconfdata;
 	foreach my $line (@confdata) {
-		if ($line =~ /^MAX_EMAIL_PER_HOUR-$FORM{domain}=(\d+)/) {next}
+		if ($line =~ /^MAX_EMAIL_PER_HOUR-\Q$FORM{domain}\E=(\d+)/) {next}
 		push @newconfdata,$line;
 	}
 	push @newconfdata, "MAX_EMAIL_PER_HOUR-$FORM{domain}=$FORM{maxemails}";
 
-	sysopen (my $OUT, "/var/cpanel/users/$userdomains{$FORM{domain}}", O_WRONLY | O_CREAT | O_TRUNC);
-	flock ($OUT, LOCK_EX);
+	my $usersfile = "/var/cpanel/users/$userdomains{$FORM{domain}}";
+	my ($mode, $fuid, $fgid) = (stat($usersfile))[2,4,5];
+	my $tmpfile = "$usersfile.cmm.$$";
+	sysopen (my $OUT, $tmpfile, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "Unable to write $tmpfile: $!";
 	foreach my $line (@newconfdata) {print $OUT "$line\n"}
-	close ($OUT);
+	close ($OUT) or die "Unable to write $tmpfile: $!";
+	if (defined $mode) {
+		chown ($fuid, $fgid, $tmpfile);
+		chmod ($mode & 07777, $tmpfile);
+	}
+	rename ($tmpfile, $usersfile) or die "Unable to replace $usersfile: $!";
 
 	my $cmd = "/scripts/updateuserdomains";
 	my ($childin, $childout);
@@ -441,18 +448,19 @@ elsif ($FORM{action} eq "viewmail") {
 		print "<thead><tr><th>View Email</th></tr></thead>";
 		print "<tr><td><pre style='white-space:pre-wrap;'>\n";
 		my $full = $FORM{f} ? 1 : 0;
-		my ($ok, $output) = &runasuser($owner, sub {
+		my ($ok, $output, $code) = &runasuser($owner, sub {
 			open (my $IN, "<", $realfile) or die "Unable to open file: $!\n";
 			my $x = 0;
+			my $truncated = 0;
 			while (my $line = <$IN>) {
-				if (!$full and $x >= 500) {print "\0TRUNCATED\0"; last}
+				if (!$full and $x >= 500) {$truncated = 1; last}
 				print &html_escape($line);
 				$x++;
 			}
 			close ($IN);
-		});
-		my $truncated = ($output =~ s/\0TRUNCATED\0//);
-		print $output;
+			return $truncated ? 3 : 0;
+		}, sub {print $_[0]});
+		my $truncated = ($code == 3);
 		print "</pre>\n";
 		if ($truncated) {
 			my $size = int((stat($realfile))[7] / 1024);
@@ -604,10 +612,10 @@ elsif ($FORM{action} eq "view") {
 		print "			}\n";
 		print "		}\n";
 		print "}\n</script>\n";
-		print "<form action='$script' method='post' name='listmail'><input type='hidden' name='domain' value='$FORM{domain}'><input type='hidden' name='account' value='$FORM{account}'><input type='hidden' name='action' value='bulkdelete'><input type='hidden' name='topdir' value='$topdir'><input type='hidden' name='top' value='$FORM{top}'>\n";
+		print "<form action='$script' method='post' name='listmail'><input type='hidden' name='domain' value='$FORM{domain}'><input type='hidden' name='account' value='$FORM{account}'><input type='hidden' name='action' value='bulkdelete'><input type='hidden' name='topdir' value='".&html_escape($topdir)."'><input type='hidden' name='top' value='$FORM{top}'>\n";
 		print "<table class='table table-bordered table-striped'>\n";
 		print "<thead><tr><th colspan='6'>$title</th></tr></thead>";
-		print "<tr><td colspan='6'><code>$showdir</code> <a class='btn btn-primary glyphicon glyphicon-level-up' href=\"$script?action=view&domain=$FORM{domain}&account=$FORM{account}&top=$FORM{top}\" data-tooltip='tooltip' title='Go Up'></a> <a class='btn btn-warning glyphicon glyphicon-trash' href=\"$script?action=emptydir&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Empty Directory' target='_blank' onClick='return confirmSubmit()'></a>";
+		print "<tr><td colspan='6'><code>".&html_escape($showdir)."</code> <a class='btn btn-primary glyphicon glyphicon-level-up' href=\"$script?action=view&domain=$FORM{domain}&account=$FORM{account}&top=$FORM{top}\" data-tooltip='tooltip' title='Go Up'></a> <a class='btn btn-warning glyphicon glyphicon-trash' href=\"$script?action=emptydir&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Empty Directory' target='_blank' onClick='return confirmSubmit()'></a>";
 		if ($mailscanner) {print " <a class='btn btn-success glyphicon glyphicon-flag' href=\"$script?action=salearn&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Run SA Learn for spam' target='_blank'></a>"}
 		print "</td></tr>\n";
 		print "<thead><tr><th>\#</th><th>Del</th><th>Subject</th><th>Date</th><th>Size</th><th>&nbsp;</th></tr></thead>\n";
@@ -679,12 +687,12 @@ elsif ($FORM{action} eq "view") {
 			if (($topdir eq "/") and ($dirtot > 0)) {
 				my $showdir = "$line/$subdir";
 				$showdir =~ s/\/+/\//g;
-				my $emptydir = "<a class='btn btn-warning glyphicon glyphicon-trash' href=\"$script?action=emptydir&domain=$FORM{domain}&account=$FORM{account}&file=".uri_escape($dir.$showdir)."\" data-tooltip='tooltip' title='Empty Directory' target='_blank' onClick='return confirmSubmit()'></a>";
-				if ($mailscanner) {$emptydir .= " <a class='btn btn-success glyphicon glyphicon-flag' href=\"$script?action=salearn&domain=$FORM{domain}&account=$FORM{account}&file=".uri_escape($dir.$showdir)."\" data-tooltip='tooltip' title='Run SA Learn for spam' target='_blank'></a>"}
+				my $emptydir = "<a class='btn btn-warning glyphicon glyphicon-trash' href=\"$script?action=emptydir&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Empty Directory' target='_blank' onClick='return confirmSubmit()'></a>";
+				if ($mailscanner) {$emptydir .= " <a class='btn btn-success glyphicon glyphicon-flag' href=\"$script?action=salearn&domain=$FORM{domain}&account=$FORM{account}&file=".&html_escape(&uri_escape($dir.$showdir))."\" data-tooltip='tooltip' title='Run SA Learn for spam' target='_blank'></a>"}
 				$used = $dirsize / (1024 * 1024);
 				if ($used == 0) {$emptydir = "&nbsp;"}
 				$used = sprintf("%.02f",$used);
-				print "<tr><td>$emptydir</td><td><code>$showdir</code></td><td><a class='btn btn-default' href=\"$script?action=view&domain=$FORM{domain}&account=$FORM{account}&topdir=".&uri_escape($line.$subdir)."&top=$FORM{top}\">View <span class='label label-pill label-info'>$dirtot</span> emails</a></td><td colspan='3'>$used MB</td></tr>\n";
+				print "<tr><td>$emptydir</td><td><code>".&html_escape($showdir)."</code></td><td><a class='btn btn-default' href=\"$script?action=view&domain=$FORM{domain}&account=$FORM{account}&topdir=".&html_escape(&uri_escape($line.$subdir))."&top=$FORM{top}\">View <span class='label label-pill label-info'>$dirtot</span> emails</a></td><td colspan='3'>$used MB</td></tr>\n";
 			}
 		}
 	}
@@ -861,7 +869,7 @@ elsif ($FORM{action} eq "changequota") {
 			if ($line =~ /^stdin: is not a tty/) {next}
 			if ($line =~ /^[\r\n]/) {next}
 			if ($line =~ /^<br \/>/) {next}
-			print "<pre>$line</pre>\n";
+			print "<pre>".&html_escape($line)."</pre>\n";
 			$cnt++;
 		}
 		unless ($cnt) {print "<p>Quota changed to $FORM{quota} MB</p>\n"}
@@ -920,7 +928,7 @@ elsif ($FORM{action} eq "Change Password") {
 			my $cnt = 0;
 			foreach my $line (@data) {
 				if ($line =~ /^stdin: is not a tty/) {next}
-				print "<div>$line</div>\n";
+				print "<div>".&html_escape($line)."</div>\n";
 				$cnt++;
 			}
 			unless ($cnt) {print "<p>Password changed</p>\n"}
@@ -967,7 +975,7 @@ elsif ($FORM{action} eq "Delete Mailbox") {
 		my $cnt = 0;
 		foreach my $line (@data) {
 			if ($line =~ /^stdin: is not a tty/) {next}
-			print "<div>$line</div>\n";
+			print "<div>".&html_escape($line)."</div>\n";
 			$cnt++;
 		}
 		print "<p>Account deleted</p>\n";
@@ -1015,7 +1023,7 @@ elsif ($FORM{action} eq "Add Mailbox") {
 			my $cnt = 0;
 			foreach my $line (@data) {
 				if ($line =~ /^stdin: is not a tty/) {next}
-				print "<div>$line</div>\n";
+				print "<div>".&html_escape($line)."</div>\n";
 				$cnt++;
 			}
 			print "<p>Account created</p>\n";
@@ -1079,15 +1087,10 @@ elsif (($FORM{action} =~ /^Mail Quota Report \((.*)\)/) or ($FORM{action} eq "Ma
 		unless ($domain) {next}
 		if ($domain =~ /^\#/) {next}
         my $homedir = ( getpwnam($userdomains{$domain}) )[7];
-		unless (-e "$homedir/etc/$domain/passwd") {next}
-#		unless (-e "$homedir/etc/$domain/quota") {next}
+		unless (-f "$homedir/etc/$domain/passwd") {next}
 
 		my @accounts;
-		open (my $IN,"<","$homedir/etc/$domain/passwd");
-		flock ($IN, LOCK_SH);
-		my @localusers = <$IN>;
-		close ($IN);
-		chomp @localusers;
+		my @localusers = &readuserfile($userdomains{$domain}, "$homedir/etc/$domain/passwd");
 		foreach my $line (@localusers) {
 			($user,undef) = split(/\:/,$line,2);
 			if ($user =~ /^[a-zA-Z0-9\-\_\+][a-zA-Z0-9\-\_\.\+]*$/) {push @accounts,$user}
@@ -1095,11 +1098,7 @@ elsif (($FORM{action} =~ /^Mail Quota Report \((.*)\)/) or ($FORM{action} eq "Ma
 		@accounts = sort @accounts;
 		unshift @accounts,$userdomains{$domain};
 
-		open (my $QUOTA,"<","$homedir/etc/$domain/quota");
-		flock ($QUOTA, LOCK_SH);
-		my @localquota = <$QUOTA>;
-		close ($QUOTA);
-		chomp @localquota;
+		my @localquota = &readuserfile($userdomains{$domain}, "$homedir/etc/$domain/quota");
 
 		my %quotas;
 		foreach my $line (@localquota) {
@@ -1557,6 +1556,7 @@ unless ($FORM{action} eq "viewmail") {
 sub drop {
 	my $user = shift;
 	my (undef,undef,$uid,$gid,undef,undef,undef,$home) = getpwnam($user);
+	if (!defined $uid or !defined $gid or $uid == 0) {print "Failed to drop privileges: invalid user\n";exit}
 	if ($> == 0) {
 		chdir($home);
 		$( = $gid; ## no critic
@@ -1624,15 +1624,18 @@ sub mailpath {
 # start runasuser
 # Runs $code in a forked child with root privileges permanently dropped to
 # $owner, so that symlinks or races in user-owned mail directories cannot be
-# used to read or delete files the user could not touch themselves. Anything
-# the child prints is captured and returned as ($ok, $output).
+# used to read or delete files the user could not touch themselves.
+# Anything the child prints is passed to $sink as it arrives if given,
+# otherwise captured and returned. $code may return a small integer which is
+# used as the child's exit code (1 is reserved for errors).
+# Returns ($ok, $output, $exitcode); $ok is true for exit codes other than 1.
 sub runasuser {
-	my ($owner, $code) = @_;
+	my ($owner, $code, $sink) = @_;
 	my ($uid, $gid, $homedir) = (getpwnam($owner))[2,3,7];
-	return (0, "Unable to find user [".&html_escape($owner)."]") if !defined $uid or $uid == 0;
-	pipe (my $READ, my $WRITE) or return (0, "Unable to create pipe: ".&html_escape("$!"));
+	return (0, "Unable to find user [".&html_escape($owner)."]", 1) if !defined $uid or !defined $gid or $uid == 0;
+	pipe (my $READ, my $WRITE) or return (0, "Unable to create pipe: ".&html_escape("$!"), 1);
 	my $pid = fork();
-	return (0, "Unable to fork: ".&html_escape("$!")) unless defined $pid;
+	return (0, "Unable to fork: ".&html_escape("$!"), 1) unless defined $pid;
 	if ($pid == 0) {
 		close ($READ);
 		select ($WRITE);
@@ -1644,18 +1647,47 @@ sub runasuser {
 			$< = $> = $uid; ## no critic
 			if ($< != $uid or $> != $uid or $( != $gid or $) != $gid) {die "Failed to drop privileges ($uid:$gid)\n"}
 			chdir ($homedir);
-			$code->();
+			my $rc = $code->();
+			$status = $rc if defined $rc and $rc =~ /^\d+$/ and $rc > 1 and $rc < 126;
 		};
 		if ($@) {print &html_escape($@); $status = 1}
 		close ($WRITE);
 		_exit($status);
 	}
 	close ($WRITE);
-	my $output = do {local $/; <$READ>};
+	my $output = "";
+	while (sysread ($READ, my $buf, 65536)) {
+		if ($sink) {$sink->($buf)} else {$output .= $buf}
+	}
 	close ($READ);
 	waitpid ($pid, 0);
-	return ($? == 0 ? 1 : 0, $output // "");
+	my $exitcode = ($? & 127) ? 1 : ($? >> 8);
+	return ($exitcode == 1 ? 0 : 1, $output, $exitcode);
 }
+# end runasuser
+###############################################################################
+# start readuserfile
+# Reads a small user-owned file as its owner, refusing symlinks and anything
+# that is not a regular file (FIFOs, devices). Returns chomped lines.
+sub readuserfile {
+	my ($owner, $path) = @_;
+	my ($ok, $output) = &runasuser($owner, sub {
+		sysopen (my $IN, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return 0;
+		unless (-f $IN) {close ($IN); return 0}
+		flock ($IN, LOCK_SH);
+		my $size = 0;
+		while (my $line = <$IN>) {
+			$size += length($line);
+			last if $size > 10 * 1024 * 1024;
+			print $line;
+		}
+		close ($IN);
+		return 0;
+	});
+	return () unless $ok;
+	return split(/\n/, $output);
+}
+# end readuserfile
 # end runasuser
 ###############################################################################
 sub uri_escape {

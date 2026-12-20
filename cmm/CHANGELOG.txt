@@ -17,6 +17,14 @@ v3.01  - Security: HTML-escape mail forwarders, filters, subjects, file names
          domain/account inputs; top-level mailbox actions now require the
          account to own the domain
 
+         Security: read ~/etc/DOMAIN/passwd and quota as the owner without
+         following symlinks or opening FIFOs/devices
+
+         Security: refuse to drop privileges to an undefined or root user
+
+         Fixed: per-domain hourly limit lines matched as a regex; the user
+         file is now replaced atomically instead of truncated in place
+
          Fixed: Hourly Limits page linked to Manage Mail Accounts twice
          instead of Manage Mail Forwarders
 
