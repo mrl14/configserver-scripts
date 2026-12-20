@@ -416,14 +416,21 @@ elsif ($FORM{action} eq "savelimits") {
 	my $usersfile = "/var/cpanel/users/$userdomains{$FORM{domain}}";
 	my ($mode, $fuid, $fgid) = (stat($usersfile))[2,4,5];
 	my $tmpfile = "$usersfile.cmm.$$";
-	sysopen (my $OUT, $tmpfile, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "Unable to write $tmpfile: $!";
-	foreach my $line (@newconfdata) {print $OUT "$line\n"}
-	close ($OUT) or die "Unable to write $tmpfile: $!";
-	if (defined $mode) {
-		chown ($fuid, $fgid, $tmpfile);
-		chmod ($mode & 07777, $tmpfile);
+	eval {
+		sysopen (my $OUT, $tmpfile, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "Unable to write $tmpfile: $!\n";
+		foreach my $line (@newconfdata) {print $OUT "$line\n"}
+		close ($OUT) or die "Unable to write $tmpfile: $!\n";
+		if (defined $mode) {
+			chown ($fuid, $fgid, $tmpfile);
+			chmod ($mode & 07777, $tmpfile);
+		}
+		rename ($tmpfile, $usersfile) or die "Unable to replace $usersfile: $!\n";
+	};
+	if ($@) {
+		my $error = $@;
+		unlink ($tmpfile);
+		die $error;
 	}
-	rename ($tmpfile, $usersfile) or die "Unable to replace $usersfile: $!";
 
 	my $cmd = "/scripts/updateuserdomains";
 	my ($childin, $childout);
@@ -450,15 +457,25 @@ elsif ($FORM{action} eq "viewmail") {
 		my $full = $FORM{f} ? 1 : 0;
 		my ($ok, $output, $code) = &runasuser($owner, sub {
 			open (my $IN, "<", $realfile) or die "Unable to open file: $!\n";
-			my $x = 0;
-			my $truncated = 0;
-			while (my $line = <$IN>) {
-				if (!$full and $x >= 500) {$truncated = 1; last}
-				print &html_escape($line);
-				$x++;
+			my $lines = 0;
+			while (sysread ($IN, my $buf, 65536)) {
+				unless ($full) {
+					my $left = 500 - $lines;
+					my $count = ($buf =~ tr/\n//);
+					if ($count >= $left) {
+						my $pos = -1;
+						for (1..$left) {$pos = index($buf, "\n", $pos + 1)}
+						print &html_escape(substr($buf, 0, $pos + 1));
+						my $more = (length($buf) > $pos + 1) || sysread ($IN, my $peek, 1);
+						close ($IN);
+						return $more ? 3 : 0;
+					}
+					$lines += $count;
+				}
+				print &html_escape($buf);
 			}
 			close ($IN);
-			return $truncated ? 3 : 0;
+			return 0;
 		}, sub {print $_[0]});
 		my $truncated = ($code == 3);
 		print "</pre>\n";
@@ -1676,10 +1693,11 @@ sub readuserfile {
 		unless (-f $IN) {close ($IN); return 0}
 		flock ($IN, LOCK_SH);
 		my $size = 0;
-		while (my $line = <$IN>) {
-			$size += length($line);
-			last if $size > 10 * 1024 * 1024;
-			print $line;
+		while ($size < 10 * 1024 * 1024) {
+			my $bytes = sysread ($IN, my $buf, 65536);
+			last unless $bytes;
+			$size += $bytes;
+			print $buf;
 		}
 		close ($IN);
 		return 0;
@@ -1688,7 +1706,6 @@ sub readuserfile {
 	return split(/\n/, $output);
 }
 # end readuserfile
-# end runasuser
 ###############################################################################
 sub uri_escape {
 	my $string = shift;
