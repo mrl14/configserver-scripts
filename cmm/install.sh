@@ -36,7 +36,9 @@ chmod -v 700 /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm.cgi
 
 cp -avf cmmversion.txt /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm/cmmversion.txt
 cp -avf cmm/ /usr/local/cpanel/whostmgr/docroot/cgi/configserver/
-cp -avf downloadservers /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm/downloadservers
+# Remove files left by the old self-updater (removed in v3.02)
+/bin/rm -f /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm/downloadservers
+/bin/rm -f /usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck
 
 VERSION=`cat /usr/local/cpanel/version | cut -d '.' -f2`
 if [ "$VERSION" -lt "65" ]; then

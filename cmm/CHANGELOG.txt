@@ -1,5 +1,45 @@
 ChangeLog:
 
+v3.02  - Security: removed the built-in version check and Upgrade action. They
+         fetched from download.configserver.com, which no longer exists, and
+         the Upgrade action ran the downloaded install.sh as root, so anyone
+         who registered that domain could run code on the server. The main
+         page also no longer waits on that site when it loads. Upgrade by
+         installing a new cmm.tgz by hand (see INSTALL.txt)
+
+         Removed the downloadservers file; install.sh deletes the old copy
+         and the cmmnocheck marker file
+
+v3.01  - Security: HTML-escape mail forwarders, filters, subjects, file names
+         and other data read from user-owned files to prevent stored XSS in
+         the root WHM session
+
+         Security: resolve file and directory paths with realpath and require
+         them to be inside the owning cPanel user's ~/mail directory (fixes
+         path traversal in viewmail, deletemail, bulkdelete, emptydir,
+         salearn)
+
+         Security: read and delete mail files in a child process running as
+         the mailbox owner so symlinks in user mail directories cannot reach
+         root-owned files
+
+         Security: validate hourly limit, topdir, top, space, percent and
+         domain/account inputs; top-level mailbox actions now require the
+         account to own the domain
+
+         Security: read ~/etc/DOMAIN/passwd and quota as the owner without
+         following symlinks or opening FIFOs/devices
+
+         Security: refuse to drop privileges to an undefined or root user
+
+         Fixed: per-domain hourly limit lines matched as a regex; the user
+         file is now replaced atomically instead of truncated in place
+
+         Fixed: Hourly Limits page linked to Manage Mail Accounts twice
+         instead of Manage Mail Forwarders
+
+         Fixed: privilege drop now also clears supplementary groups
+
 v3.00  - Changed license to GPLv3
 
 v2.08  - Added workaround for iOS issue with bootstrap modals
