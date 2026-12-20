@@ -16,6 +16,7 @@ fi
 /bin/rm -fv /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm.cgi
 /bin/rm -fv /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmmversion.txt
 /bin/rm -Rfv /usr/local/cpanel/whostmgr/docroot/cgi/configserver/cmm
+/bin/rm -fv /usr/local/cpanel/whostmgr/docroot/cgi/cmmnocheck
 
 echo "ConfigServer Mail Manage has been uninstalled."
 exit
